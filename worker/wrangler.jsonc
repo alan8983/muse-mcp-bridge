@@ -1,0 +1,14 @@
+{
+  "name": "muse-mcp-bridge",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "muse-mcp-bridge",
+      // Placeholder; "Deploy to Cloudflare" creates the database and fills this in.
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "vars": { "LEASE_SECONDS": "600" }
+}

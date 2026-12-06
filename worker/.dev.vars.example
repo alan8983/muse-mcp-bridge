@@ -1,0 +1,3 @@
+# Comma-separated agent:token pairs, each token at least 16 characters.
+# Generate tokens with: openssl rand -hex 24
+TOKENS="claude:replace-with-a-long-random-token,muse:replace-with-another-long-random-token"

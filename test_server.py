@@ -1,15 +1,23 @@
-"""Self-check: python test_server.py  (starts server on a temp DB, exercises the inbox end to end)."""
+"""Self-check, end to end against a fresh inbox.
+
+    python test_server.py                       # starts server.py on a temp DB
+    MCP_URL=http://127.0.0.1:8787/mcp python test_server.py
+        # tests an already running server (e.g. the Worker under `wrangler dev`) that has an
+        # empty DB, LEASE_SECONDS=1 and the two tokens below in TOKENS
+"""
 import json, os, subprocess, sys, tempfile, time, urllib.request, urllib.error
 
-PORT = "8799"
 C, M = "claude-token-0123456789", "muse-token-0123456789ab"
-tmp = tempfile.mkdtemp()
-env = dict(os.environ, TOKENS=f"claude:{C},muse:{M}", PORT=PORT, DB=os.path.join(tmp, "t.db"), LEASE_SECONDS="1")
-here = os.path.dirname(os.path.abspath(__file__))
-proc = subprocess.Popen([sys.executable, os.path.join(here, "server.py")], env=env,
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-URL = f"http://127.0.0.1:{PORT}/mcp"
-
+URL = os.environ.get("MCP_URL")
+proc = None
+if not URL:
+    PORT = "8799"
+    env = dict(os.environ, TOKENS=f"claude:{C},muse:{M}", PORT=PORT,
+               DB=os.path.join(tempfile.mkdtemp(), "t.db"), LEASE_SECONDS="1")
+    here = os.path.dirname(os.path.abspath(__file__))
+    proc = subprocess.Popen([sys.executable, os.path.join(here, "server.py")], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    URL = f"http://127.0.0.1:{PORT}/mcp"
 
 def raw(body, token):
     req = urllib.request.Request(URL, json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -76,4 +84,5 @@ try:
     assert call(M, "complete_task", id=tid, status="bogus")[1] is True
     print("ok")
 finally:
-    proc.terminate()
+    if proc:
+        proc.terminate()

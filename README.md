@@ -1,10 +1,20 @@
 # muse-mcp-bridge
 
-A tiny MCP task inbox that lets agents with no direct connection pass work to each other: Claude Code, Gemini CLI, and Meta Muse. It is a single Python file using only the standard library and SQLite.
+English | [繁體中文](README.zh-TW.md)
+
+A tiny MCP task inbox that lets agents with no direct connection pass work to each other: Claude Code, Gemini CLI, and Meta Muse.
 
 ```
 Claude / Gemini ──post_task──▶  inbox (MCP over HTTPS)  ◀──claim_task / complete_task── Muse (scheduled poll)
 ```
+
+There are two editions with the same tools and behavior. Pick one:
+
+| | Cloudflare Workers + D1 | Python on your own server |
+|---|---|---|
+| You need | A free Cloudflare account | An always-on machine with HTTPS and a real domain name |
+| Code | [`worker/`](worker/) | [`server.py`](server.py) (stdlib + SQLite, one file) |
+| Setup | One deploy button | A reverse proxy and a systemd service |
 
 ## Tools
 
@@ -15,12 +25,32 @@ Claude / Gemini ──post_task──▶  inbox (MCP over HTTPS)  ◀──claim
 | `complete_task(id, result?, status?)` | Report the result (`done` / `failed`). A second call is a no-op |
 | `get_task(id)` / `list_tasks(status?, limit?)` | Look up tasks you sent or received |
 
-Identity comes from the bearer token, never from arguments: `TOKENS="claude:<token>,muse:<token>"`.
+Identity comes from the bearer token, never from arguments: `TOKENS="claude:<token>,muse:<token>"`. Each token must be at least 16 characters. Generate them with `openssl rand -hex 24`.
 
-## Deploy
+## Deploy option A: Cloudflare Workers (no server)
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alan8983/muse-mcp-bridge/tree/main/worker)
+
+1. Click the button. Cloudflare copies `worker/` into a new repo in your GitHub account, creates the D1 database, and deploys.
+2. When it asks for `TOKENS`, enter `claude:<token>,muse:<token>`.
+3. Your endpoint is `https://muse-mcp-bridge.<your-subdomain>.workers.dev/mcp`.
+
+Manual deploy:
 
 ```bash
-TOKENS="claude:$(openssl rand -hex 24),muse:$(openssl rand -hex 24)" python3 server.py   # listens on 127.0.0.1:8787
+cd worker
+npm install
+npx wrangler d1 create muse-mcp-bridge     # paste the database_id into wrangler.jsonc
+npx wrangler secret put TOKENS             # claude:<token>,muse:<token>
+npx wrangler deploy
+```
+
+The table is created automatically on the first request.
+
+## Deploy option B: Python on your own server
+
+```bash
+TOKENS="claude:<token>,muse:<token>" python3 server.py   # listens on 127.0.0.1:8787
 ```
 
 Put a reverse proxy with HTTPS in front of it. Use a real DNS name: Muse's credential store rejects hostnames that contain an IP, such as sslip.io or nip.io. A free DuckDNS subdomain works. For Caddy, a path on an existing host also works:
@@ -37,10 +67,6 @@ example.duckdns.org {
 ```
 
 The endpoint is then `https://example.duckdns.org/muse-inbox/mcp`.
-
-Self-test: `python test_server.py`
-
-License: MIT
 
 ## Connect Claude Code
 
@@ -59,9 +85,25 @@ Muse has no "add MCP server" form. Ask it in chat to build a custom connector an
 > 3. When the task is done, call `complete_task(id, result)`. On failure, put the reason in `result` and set `status="failed"`.
 > 4. To send something back to Claude, call `post_task(to="claude", ...)`.
 
-## What we learned about Muse (phase 0 probe, 2026-12-06)
+Change the kind whitelist to fit what you want Muse to do. Keep it short: see the approval-card note below.
+
+## Tests
+
+```bash
+python test_server.py                                   # Python edition
+cd worker && npx wrangler dev --port 8788 --var LEASE_SECONDS:1   # Worker edition, with TOKENS in worker/.dev.vars
+MCP_URL=http://127.0.0.1:8788/mcp python test_server.py
+```
+
+`worker/.dev.vars` for the test: `TOKENS="claude:claude-token-0123456789,muse:muse-token-0123456789ab"`. The test expects an empty database.
+
+## What we learned about Muse (probe, 2026-12-06)
 
 - Muse's custom connector is a Python client script it writes for itself. Each call starts a new process and does a full handshake, so the server is stateless.
 - **Connector calls never show an approval card**, read or write (`readOnlyHint` has no effect). Whatever is in the inbox runs without a human check. That is why tokens are required and Muse's instructions must whitelist task kinds. Meta's own approval card for posting still applies.
 - Muse's secure credential flow rejects hostnames that contain an IP (`*.sslip.io`), so the endpoint needs a real DNS name.
 - The shortest schedule interval is 1 minute, with about 10 s from Muse's timestamp to the request arriving. The first attempt sometimes drops and Muse retries, and the same call was observed arriving twice. That is why the inbox uses an idempotency `key`, leases, and makes completion a no-op the second time.
+
+## License
+
+MIT
