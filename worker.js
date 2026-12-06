@@ -47,7 +47,8 @@ function parseTokens(s) {
     const i = pair.indexOf(":");
     const agent = pair.slice(0, i).trim();
     const tok = pair.slice(i + 1).trim();
-    if (i > 0 && tok.length >= 16) map.set(tok, agent);
+    // Skip too-short tokens and the README's sample values, so a copy-pasted example never goes live.
+    if (i > 0 && tok.length >= 16 && !tok.includes("replace-with")) map.set(tok, agent);
   }
   return map;
 }

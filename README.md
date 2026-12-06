@@ -32,7 +32,7 @@ Identity comes from the bearer token, never from arguments: `TOKENS="claude:<tok
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alan8983/muse-mcp-bridge)
 
 1. Click the button. Cloudflare copies this repo into your GitHub account, creates the D1 database, and deploys. If you already have a repo named `muse-mcp-bridge`, give the copy another name.
-2. When it asks for `TOKENS`, enter `claude:<token>,muse:<token>`.
+2. When it asks for `TOKENS`, enter `claude:<token>,muse:<token>`. If the endpoint later answers `500 server not configured`, set `TOKENS` under the Worker's Settings → Variables and Secrets.
 3. Your endpoint is `https://muse-mcp-bridge.<your-subdomain>.workers.dev/mcp`.
 
 Manual deploy:

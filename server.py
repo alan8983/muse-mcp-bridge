@@ -23,8 +23,8 @@ MAX_BODY = 256 * 1024
 TOKENS = {}  # token -> agent name
 for pair in filter(None, os.environ.get("TOKENS", "").split(",")):
     agent, _, tok = pair.partition(":")
-    if len(tok) < 16:
-        sys.exit(f"token for {agent!r} must be at least 16 chars")
+    if len(tok) < 16 or "replace-with" in tok:
+        sys.exit(f"token for {agent!r} must be at least 16 chars and not a sample value")
     TOKENS[tok.strip()] = agent.strip()
 
 db = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)

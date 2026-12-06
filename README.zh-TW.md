@@ -32,7 +32,7 @@ Claude / Gemini ──post_task──▶  信箱（HTTPS 上的 MCP）  ◀─�
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alan8983/muse-mcp-bridge)
 
 1. 按上面的按鈕。Cloudflare 會把這個 repo 複製到你的 GitHub 帳號、建好 D1 資料庫，然後部署。如果你已經有叫 `muse-mcp-bridge` 的 repo，複製時換一個名字。
-2. 要求填 `TOKENS` 時，填 `claude:<token>,muse:<token>`。
+2. 要求填 `TOKENS` 時，填 `claude:<token>,muse:<token>`。之後如果網址回 `500 server not configured`，到 Worker 的 Settings → Variables and Secrets 設定 `TOKENS`。
 3. 你的網址是 `https://muse-mcp-bridge.<你的子網域>.workers.dev/mcp`。
 
 手動部署：
