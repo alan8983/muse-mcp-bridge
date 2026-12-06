@@ -13,7 +13,7 @@ There are two editions with the same tools and behavior. Pick one:
 | | Cloudflare Workers + D1 | Python on your own server |
 |---|---|---|
 | You need | A free Cloudflare account | An always-on machine with HTTPS and a real domain name |
-| Code | [`worker/`](worker/) | [`server.py`](server.py) (stdlib + SQLite, one file) |
+| Code | [`worker.js`](worker.js) + [`wrangler.jsonc`](wrangler.jsonc) | [`server.py`](server.py) (stdlib + SQLite, one file) |
 | Setup | One deploy button | A reverse proxy and a systemd service |
 
 ## Tools
@@ -29,20 +29,18 @@ Identity comes from the bearer token, never from arguments: `TOKENS="claude:<tok
 
 ## Deploy option A: Cloudflare Workers (no server)
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alan8983/muse-mcp-bridge/tree/main/worker)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alan8983/muse-mcp-bridge)
 
-1. Click the button. Cloudflare copies `worker/` into a new repo in your GitHub account, creates the D1 database, and deploys.
+1. Click the button. Cloudflare copies this repo into your GitHub account, creates the D1 database, and deploys. If you already have a repo named `muse-mcp-bridge`, give the copy another name.
 2. When it asks for `TOKENS`, enter `claude:<token>,muse:<token>`.
 3. Your endpoint is `https://muse-mcp-bridge.<your-subdomain>.workers.dev/mcp`.
 
 Manual deploy:
 
 ```bash
-cd worker
 npm install
-npx wrangler d1 create muse-mcp-bridge     # paste the database_id into wrangler.jsonc
-npx wrangler secret put TOKENS             # claude:<token>,muse:<token>
-npx wrangler deploy
+npx wrangler deploy                # creates the D1 database on the first deploy
+npx wrangler secret put TOKENS     # claude:<token>,muse:<token>
 ```
 
 The table is created automatically on the first request.
@@ -91,11 +89,11 @@ Change the kind whitelist to fit what you want Muse to do. Keep it short: see th
 
 ```bash
 python test_server.py                                   # Python edition
-cd worker && npx wrangler dev --port 8788 --var LEASE_SECONDS:1   # Worker edition, with TOKENS in worker/.dev.vars
+npx wrangler dev --port 8788 --var LEASE_SECONDS:1    # Worker edition, with TOKENS in .dev.vars
 MCP_URL=http://127.0.0.1:8788/mcp python test_server.py
 ```
 
-`worker/.dev.vars` for the test: `TOKENS="claude:claude-token-0123456789,muse:muse-token-0123456789ab"`. The test expects an empty database.
+`.dev.vars` for the test: `TOKENS="claude:claude-token-0123456789,muse:muse-token-0123456789ab"`. The test expects an empty database.
 
 ## What we learned about Muse (probe, 2026-12-06)
 

@@ -13,7 +13,7 @@ Claude / Gemini ──post_task──▶  信箱（HTTPS 上的 MCP）  ◀─�
 | | Cloudflare Workers + D1 | 自己的伺服器跑 Python |
 |---|---|---|
 | 需要 | 免費的 Cloudflare 帳號 | 一台 24 小時開著、有 HTTPS 和正式網域的機器 |
-| 程式 | [`worker/`](worker/) | [`server.py`](server.py)（單一檔案，只用 Python 內建套件和 SQLite） |
+| 程式 | [`worker.js`](worker.js) + [`wrangler.jsonc`](wrangler.jsonc) | [`server.py`](server.py)（單一檔案，只用 Python 內建套件和 SQLite） |
 | 設定 | 按一顆部署按鈕 | 反向代理加 systemd 服務 |
 
 ## 工具
@@ -29,20 +29,18 @@ Claude / Gemini ──post_task──▶  信箱（HTTPS 上的 MCP）  ◀─�
 
 ## 部署方式 A：Cloudflare Workers（不用伺服器）
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alan8983/muse-mcp-bridge/tree/main/worker)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alan8983/muse-mcp-bridge)
 
-1. 按上面的按鈕。Cloudflare 會把 `worker/` 複製成你 GitHub 帳號下的新 repo、建好 D1 資料庫，然後部署。
+1. 按上面的按鈕。Cloudflare 會把這個 repo 複製到你的 GitHub 帳號、建好 D1 資料庫，然後部署。如果你已經有叫 `muse-mcp-bridge` 的 repo，複製時換一個名字。
 2. 要求填 `TOKENS` 時，填 `claude:<token>,muse:<token>`。
 3. 你的網址是 `https://muse-mcp-bridge.<你的子網域>.workers.dev/mcp`。
 
 手動部署：
 
 ```bash
-cd worker
 npm install
-npx wrangler d1 create muse-mcp-bridge     # 把輸出的 database_id 貼進 wrangler.jsonc
-npx wrangler secret put TOKENS             # claude:<token>,muse:<token>
-npx wrangler deploy
+npx wrangler deploy                # 第一次部署會自動建 D1 資料庫
+npx wrangler secret put TOKENS     # claude:<token>,muse:<token>
 ```
 
 資料表會在第一次收到請求時自動建立。
@@ -91,11 +89,11 @@ Muse 沒有「新增 MCP server」的表單，要在聊天裡請它自己建 con
 
 ```bash
 python test_server.py                                   # 測 Python 版
-cd worker && npx wrangler dev --port 8788 --var LEASE_SECONDS:1   # 測 Workers 版，TOKENS 放在 worker/.dev.vars
+npx wrangler dev --port 8788 --var LEASE_SECONDS:1    # 測 Workers 版，TOKENS 放在 .dev.vars
 MCP_URL=http://127.0.0.1:8788/mcp python test_server.py
 ```
 
-測試用的 `worker/.dev.vars`：`TOKENS="claude:claude-token-0123456789,muse:muse-token-0123456789ab"`。測試要從空的資料庫開始。
+測試用的 `.dev.vars`：`TOKENS="claude:claude-token-0123456789,muse:muse-token-0123456789ab"`。測試要從空的資料庫開始。
 
 ## 實測 Muse 的發現（2026-12-06）
 

@@ -1,5 +1,5 @@
 // muse-mcp-bridge, Cloudflare Workers + D1 edition.
-// Same tools and behavior as ../server.py; ../test_server.py runs against both.
+// Same tools and behavior as server.py; test_server.py runs against both.
 // Secrets/vars: TOKENS="claude:<token>,muse:<token>", optional LEASE_SECONDS (default 600).
 
 const MAX_BODY = 256 * 1024;
