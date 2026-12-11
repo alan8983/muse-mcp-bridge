@@ -3,7 +3,11 @@
     python test_server.py                       # starts server.py on a temp DB
     MCP_URL=http://127.0.0.1:8787/mcp python test_server.py
         # tests an already running server (e.g. the Worker under `wrangler dev`) that has an
-        # empty DB, LEASE_SECONDS=1 and the two tokens below in TOKENS
+        # empty DB, LEASE_SECONDS=1 and the two tokens below in TOKENS. The retry-limit tests
+        # also need MAX_ATTEMPTS=3 (the default) and fb_post in AT_MOST_ONCE_KINDS: `wrangler
+        # dev` picks that up from the wrangler.jsonc vars, or run it with
+        # --var AT_MOST_ONCE_KINDS:fb_post. The Python server is started below with
+        # AT_MOST_ONCE_KINDS=fb_post,threads_post.
 """
 import json, os, subprocess, sys, tempfile, time, urllib.request, urllib.error
 
@@ -13,7 +17,8 @@ proc = None
 if not URL:
     PORT = "8799"
     env = dict(os.environ, TOKENS=f"claude:{C},muse:{M}", PORT=PORT,
-               DB=os.path.join(tempfile.mkdtemp(), "t.db"), LEASE_SECONDS="1")
+               DB=os.path.join(tempfile.mkdtemp(), "t.db"), LEASE_SECONDS="1",
+               AT_MOST_ONCE_KINDS="fb_post,threads_post")
     here = os.path.dirname(os.path.abspath(__file__))
     proc = subprocess.Popen([sys.executable, os.path.join(here, "server.py")], env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -46,8 +51,8 @@ try:
     assert raw({"jsonrpc": "2.0", "method": "notifications/initialized"}, M)[0] == 202
 
     # post with idempotency key; repost returns same task
-    a, _ = call(C, "post_task", to="muse", kind="fb_post", payload={"file": "x.md"}, key="k1")
-    b, _ = call(C, "post_task", to="muse", kind="fb_post", payload={"file": "x.md"}, key="k1")
+    a, _ = call(C, "post_task", to="muse", kind="grab_vm", payload={"file": "x.md"}, key="k1")
+    b, _ = call(C, "post_task", to="muse", kind="grab_vm", payload={"file": "x.md"}, key="k1")
     tid = a["task"]["id"]
     assert not a["duplicate"] and b["duplicate"] and b["task"]["id"] == tid
     assert call(C, "post_task", to="nobody", kind="x")[1] is True
@@ -68,6 +73,26 @@ try:
     assert not d["already_finished"] and d2["already_finished"] and d2["task"]["result"] == {"url": "https://fb/1"}
     time.sleep(1.2)
     assert call(M, "claim_task")[0]["task"] is None          # done tasks never redelivered
+
+    # retry limits: an expired lease is not handed out forever
+    p, _ = call(C, "post_task", to="muse", kind="ping", payload={"n": 1})
+    pid = p["task"]["id"]
+    for i in range(3):                                        # MAX_ATTEMPTS claims, then it is failed
+        t, _ = call(M, "claim_task")
+        assert t["task"]["id"] == pid and t["task"]["attempts"] == i + 1
+        time.sleep(1.2)
+    assert call(M, "claim_task")[0]["task"] is None           # not redelivered a 4th time
+    g, _ = call(C, "get_task", id=pid)
+    assert g["task"]["status"] == "failed" and g["task"]["result"] == {"error": "lease expired after 3 attempts"}
+
+    o, _ = call(C, "post_task", to="muse", kind="fb_post", payload={"n": 2})
+    oid = o["task"]["id"]
+    assert call(M, "claim_task")[0]["task"]["id"] == oid
+    time.sleep(1.2)
+    assert call(M, "claim_task")[0]["task"] is None           # at-most-once kinds are not redelivered
+    g, _ = call(C, "get_task", id=oid)
+    assert g["task"]["status"] == "failed" and g["task"]["result"] == \
+        {"error": "lease expired; fb_post is at-most-once and was not redelivered. Check whether it ran before posting it again."}
 
     # not_before hides a task until its time; naive times are rejected
     assert call(C, "post_task", to="muse", kind="x", not_before="2026-12-10")[1] is True

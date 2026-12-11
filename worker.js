@@ -1,6 +1,7 @@
 // muse-mcp-bridge, Cloudflare Workers + D1 edition.
 // Same tools and behavior as server.py; test_server.py runs against both.
-// Secrets/vars: TOKENS="claude:<token>,muse:<token>", optional LEASE_SECONDS (default 600).
+// Secrets/vars: TOKENS="claude:<token>,muse:<token>", optional LEASE_SECONDS (default 600),
+// MAX_ATTEMPTS (default 3), AT_MOST_ONCE_KINDS (comma list, e.g. "fb_post,threads_post").
 
 const MAX_BODY = 256 * 1024;
 
@@ -83,19 +84,29 @@ const TOOLS = {
     return { duplicate: false, task: row(r) };
   },
 
-  async claim_task(db, me, agents, _args, lease) {
+  async claim_task(db, me, agents, _args, lease, max, once) {
     const t = now();
+    // Expire this agent's own leases first, in the same batch as the claim, so an
+    // at-most-once kind or a task past MAX_ATTEMPTS is failed instead of redelivered.
+    const stmts = [];
+    if (once.length)
+      stmts.push(db.prepare(`UPDATE tasks SET status='failed', lease_until=NULL, updated_at=?,
+              result='{"error":"lease expired; ' || kind || ' is at-most-once and was not redelivered. Check whether it ran before posting it again."}'
+              WHERE recipient=? AND status='claimed' AND lease_until<? AND kind IN (${once.map(() => "?").join(",")})`)
+        .bind(t, me, t, ...once));
+    stmts.push(db.prepare(`UPDATE tasks SET status='failed', lease_until=NULL, updated_at=?,
+            result='{"error":"lease expired after ' || attempts || ' attempts"}'
+            WHERE recipient=? AND status='claimed' AND lease_until<? AND attempts>=?`).bind(t, me, t, max));
     // Single statement, so two pollers can never claim the same task.
-    const r = await db
-      .prepare(`UPDATE tasks SET status='claimed', attempts=attempts+1, lease_until=?, updated_at=?
-                WHERE id=(SELECT id FROM tasks WHERE recipient=?
-                          AND (not_before IS NULL OR not_before<=?)
-                          AND (status='pending' OR (status='claimed' AND lease_until<?))
-                          ORDER BY created_at LIMIT 1)
-                RETURNING *`)
-      .bind(t + lease, t, me, t, t)
-      .first();
-    return { task: row(r) };
+    stmts.push(db.prepare(`UPDATE tasks SET status='claimed', attempts=attempts+1, lease_until=?, updated_at=?
+              WHERE id=(SELECT id FROM tasks WHERE recipient=?
+                        AND (not_before IS NULL OR not_before<=?)
+                        AND (status='pending' OR (status='claimed' AND lease_until<?))
+                        ORDER BY created_at LIMIT 1)
+              RETURNING *`)
+      .bind(t + lease, t, me, t, t));
+    const out = await db.batch(stmts);
+    return { task: row(out[out.length - 1].results[0] ?? null) };
   },
 
   async complete_task(db, me, agents, { id, result = null, status = "done" }) {
@@ -161,7 +172,7 @@ async function handleRpc(msg, ctx) {
     if (!fn) return { jsonrpc: "2.0", id, error: { code: -32602, message: `unknown tool ${params.name}` } };
     let out, isError = false;
     try {
-      out = await fn(ctx.db, ctx.me, ctx.agents, params.arguments || {}, ctx.lease);
+      out = await fn(ctx.db, ctx.me, ctx.agents, params.arguments || {}, ctx.lease, ctx.max, ctx.once);
     } catch (e) {
       if (!(e instanceof ToolError)) console.error(e);
       out = { error: e.message };
@@ -202,7 +213,11 @@ export default {
       await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
       schemaReady = true;
     }
-    const ctx = { db: env.DB, me, agents: new Set(tokens.values()), lease: parseInt(env.LEASE_SECONDS || "600", 10) };
+    const ctx = {
+      db: env.DB, me, agents: new Set(tokens.values()), lease: parseInt(env.LEASE_SECONDS || "600", 10),
+      max: parseInt(env.MAX_ATTEMPTS || "3", 10),
+      once: (env.AT_MOST_ONCE_KINDS || "").split(",").map((s) => s.trim()).filter(Boolean),
+    };
 
     let out;
     if (Array.isArray(body)) out = (await Promise.all(body.filter((m) => m && typeof m === "object").map((m) => handleRpc(m, ctx)))).filter(Boolean);
