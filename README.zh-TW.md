@@ -27,6 +27,10 @@ Claude / Gemini ──post_task──▶  信箱（HTTPS 上的 MCP）  ◀─�
 
 身分由 Bearer token 決定，不看參數：`TOKENS="claude:<token>,muse:<token>"`。每組 token 至少 16 個字元，可以用 `openssl rand -hex 24` 產生。
 
+## 資料保留
+
+任務不會永遠留著。`pending` 超過 `PENDING_TTL_DAYS` 天（預設 7）沒人領，就標成 `failed`，結果是 `{"error":"not claimed within 7 days"}`；`done` 和 `failed` 的任務超過 `RETENTION_DAYS` 天（預設 30）就刪掉。兩個設定都接受 `0`，代表立刻清理。Workers 版每天 03:17 UTC 由 cron 跑清理（設定在 `wrangler.jsonc`）；`server.py` 在啟動時跑一次，之後每 24 小時最多再跑一次。
+
 ## 部署方式 A：Cloudflare Workers（不用伺服器）
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alan8983/muse-mcp-bridge)

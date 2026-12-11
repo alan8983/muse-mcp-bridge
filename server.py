@@ -19,6 +19,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("PORT", 8787))
 DB_PATH = os.environ.get("DB", os.path.join(HERE, "inbox.db"))
 LEASE_SECONDS = int(os.environ.get("LEASE_SECONDS", 600))
+PENDING_TTL_DAYS = int(os.environ.get("PENDING_TTL_DAYS", 7))
+RETENTION_DAYS = int(os.environ.get("RETENTION_DAYS", 30))
 MAX_BODY = 256 * 1024
 TOKENS = {}  # token -> agent name
 for pair in filter(None, os.environ.get("TOKENS", "").split(",")):
@@ -51,6 +53,26 @@ CREATE INDEX IF NOT EXISTS tasks_queue ON tasks(recipient, status, created_at);
 if "not_before" not in [c[1] for c in db.execute("PRAGMA table_info(tasks)")]:
     db.execute("ALTER TABLE tasks ADD COLUMN not_before REAL")  # DBs created by v0.1
 lock = threading.Lock()  # ponytail: one global lock, fine for a few agents polling once a minute
+
+
+def cleanup(now):  # stale pending tasks fail with a reason; old finished tasks are dropped
+    with lock:
+        db.execute("UPDATE tasks SET status='failed', result=?, updated_at=? WHERE status='pending' AND created_at<?",
+                   (json.dumps({"error": f"not claimed within {PENDING_TTL_DAYS} days"}), now,
+                    now - PENDING_TTL_DAYS * 86400))
+        db.execute("DELETE FROM tasks WHERE status IN ('done','failed') AND updated_at<?",
+                   (now - RETENTION_DAYS * 86400,))
+
+
+cleanup(time.time())       # retention runs at startup ...
+last_cleanup = time.time() # ... then at most once per 24 h, from request handling
+
+
+def maybe_cleanup():
+    global last_cleanup
+    if time.time() - last_cleanup >= 86400:
+        last_cleanup = time.time()
+        cleanup(last_cleanup)
 
 
 def row(r):
@@ -215,6 +237,7 @@ class Handler(BaseHTTPRequestHandler):
         me = TOKENS.get(auth[7:]) if auth.startswith("Bearer ") else None
         if me is None:
             return self._send(401, {"error": "unauthorized"}, {"WWW-Authenticate": "Bearer"})
+        maybe_cleanup()
         try:
             body = json.loads(data or b"null")
         except json.JSONDecodeError:
