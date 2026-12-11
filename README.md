@@ -27,6 +27,14 @@ There are two editions with the same tools and behavior. Pick one:
 
 Identity comes from the bearer token, never from arguments: `TOKENS="claude:<token>,muse:<token>"`. Each token must be at least 16 characters. Generate them with `openssl rand -hex 24`.
 
+## Limits
+
+So one leaked or misused token cannot fill the database:
+
+- Request body at most 32 KB; a JSON-RPC batch at most 20 messages.
+- At most 100 open (`pending`/`claimed`) tasks per recipient; `post_task` beyond that is a tool error.
+- 60 requests per minute per agent; over that the endpoint answers `429 {"error":"rate limited"}` with `Retry-After: 60`. Workers: the limit is fixed in the `RATE_LIMITER` binding in `wrangler.jsonc`. Python: set `RATE_LIMIT_PER_MINUTE` (default 60).
+
 ## Deploy option A: Cloudflare Workers (no server)
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alan8983/muse-mcp-bridge)

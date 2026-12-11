@@ -27,6 +27,14 @@ Claude / Gemini ──post_task──▶  信箱（HTTPS 上的 MCP）  ◀─�
 
 身分由 Bearer token 決定，不看參數：`TOKENS="claude:<token>,muse:<token>"`。每組 token 至少 16 個字元，可以用 `openssl rand -hex 24` 產生。
 
+## 限制
+
+避免一個外洩或被誤用的 token 把資料庫塞爆：
+
+- 請求主體最多 32 KB；JSON-RPC batch 最多 20 則訊息。
+- 每個收件人最多 100 個未完成（`pending`/`claimed`）的任務，超過時 `post_task` 會回工具錯誤。
+- 每個 agent 每分鐘最多 60 個請求，超過回 `429 {"error":"rate limited"}` 並附 `Retry-After: 60`。Workers 版的上限寫在 `wrangler.jsonc` 的 `RATE_LIMITER` binding；Python 版用環境變數 `RATE_LIMIT_PER_MINUTE`（預設 60）。
+
 ## 部署方式 A：Cloudflare Workers（不用伺服器）
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alan8983/muse-mcp-bridge)

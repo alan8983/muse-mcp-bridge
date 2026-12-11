@@ -19,7 +19,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("PORT", 8787))
 DB_PATH = os.environ.get("DB", os.path.join(HERE, "inbox.db"))
 LEASE_SECONDS = int(os.environ.get("LEASE_SECONDS", 600))
-MAX_BODY = 256 * 1024
+MAX_BODY = 32 * 1024  # bytes
+MAX_OPEN = 100        # open (pending/claimed) tasks per recipient
+MAX_BATCH = 20        # messages per JSON-RPC batch
+RATE_LIMIT_PER_MINUTE = int(os.environ.get("RATE_LIMIT_PER_MINUTE", 60))
 TOKENS = {}  # token -> agent name
 for pair in filter(None, os.environ.get("TOKENS", "").split(",")):
     agent, _, tok = pair.partition(":")
@@ -51,6 +54,7 @@ CREATE INDEX IF NOT EXISTS tasks_queue ON tasks(recipient, status, created_at);
 if "not_before" not in [c[1] for c in db.execute("PRAGMA table_info(tasks)")]:
     db.execute("ALTER TABLE tasks ADD COLUMN not_before REAL")  # DBs created by v0.1
 lock = threading.Lock()  # ponytail: one global lock, fine for a few agents polling once a minute
+rate = {}  # agent -> (window start, requests so far); fixed 60 s windows
 
 
 def row(r):
@@ -83,6 +87,10 @@ def post_task(me, to, kind, payload=None, key=None, not_before=None):
             old = db.execute("SELECT * FROM tasks WHERE key=?", (key,)).fetchone()
             if old:
                 return {"duplicate": True, "task": row(old)}
+        n = db.execute("SELECT COUNT(*) FROM tasks WHERE recipient=? AND status IN ('pending','claimed')",
+                       (to,)).fetchone()[0]
+        if n >= MAX_OPEN:
+            raise ToolError(f"inbox for '{to}' is full")
         tid = uuid.uuid4().hex[:12]
         db.execute("INSERT INTO tasks(id,key,sender,recipient,kind,payload,not_before,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
                    (tid, key, me, to, kind, json.dumps(payload or {}, ensure_ascii=False), not_before, now, now))
@@ -215,10 +223,20 @@ class Handler(BaseHTTPRequestHandler):
         me = TOKENS.get(auth[7:]) if auth.startswith("Bearer ") else None
         if me is None:
             return self._send(401, {"error": "unauthorized"}, {"WWW-Authenticate": "Bearer"})
+        with lock:  # fixed-window rate limit, per agent
+            w = int(time.time()) // 60 * 60
+            start, n = rate.get(me, (w, 0))
+            if start != w:
+                start, n = w, 0
+            if n >= RATE_LIMIT_PER_MINUTE:
+                return self._send(429, {"error": "rate limited"}, {"Retry-After": "60"})
+            rate[me] = (w, n + 1)
         try:
             body = json.loads(data or b"null")
         except json.JSONDecodeError:
             return self._send(400, {"error": "bad json"})
+        if isinstance(body, list) and len(body) > MAX_BATCH:
+            return self._send(400, {"error": "batch too large"})
         if isinstance(body, list):
             out = [r for r in (handle_rpc(me, m) for m in body if isinstance(m, dict)) if r]
         elif isinstance(body, dict):

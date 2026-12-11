@@ -4,5 +4,7 @@
   "compatibility_date": "2026-11-01",
   // No database_id: wrangler creates the D1 database on first deploy and keeps it linked.
   "d1_databases": [{ "binding": "DB", "database_name": "muse-mcp-bridge" }],
-  "vars": { "LEASE_SECONDS": "600" }
+  "vars": { "LEASE_SECONDS": "600" },
+  // Rate limit is fixed here (60 requests per 60 s per agent); no env override.
+  "ratelimits": [{ "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } }]
 }
