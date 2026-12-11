@@ -101,6 +101,7 @@ MCP_URL=http://127.0.0.1:8788/mcp python test_server.py
 - **呼叫 connector 不會跳核准卡**，唯讀和寫入都一樣（`readOnlyHint` 沒有作用）。信箱裡寫什麼，Muse 就照做，中間沒有人工確認。所以一定要用 token 驗證，給 Muse 的指令也一定要列 kind 白名單。Meta 自己的發文核准卡還是會跳。
 - Muse 存 token 的安全機制不接受含 IP 的主機名（`*.sslip.io`），所以要用正式的 DNS 名稱。
 - 排程最短可以 1 分鐘，從 Muse 標的時間到請求打進來大約 10 秒。第一次連線偶爾會斷，Muse 會自己重試；也觀察過同一個呼叫打進來兩次。所以信箱設計成：派工可以用 `key` 去重、領走的任務有鎖定期限、重複回報不會改變結果。
+- Workers 版：Cloudflare 會在請求進到 Worker 之前，擋掉 Python 內建 `urllib` 的預設 User-Agent（`Python-urllib/*`），回 403、內容是 `error code: 1010`。`requests`、`httpx`、`aiohttp` 不會被擋。Muse 的 connector 是用 Python 寫的，如果它收到 403／1010，請它改用 `requests`，或自己帶 `User-Agent` header。
 
 ## 授權
 
