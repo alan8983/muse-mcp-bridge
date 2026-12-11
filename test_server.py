@@ -43,7 +43,11 @@ try:
     assert raw({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, "wrong")[0] == 401
     s, r = raw({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}, M)
     assert "'muse'" in r["result"]["instructions"]
+    assert "`next`" in r["result"]["instructions"]
     assert raw({"jsonrpc": "2.0", "method": "notifications/initialized"}, M)[0] == 202
+
+    # run loop: claim_task always carries a `next` hint, empty inbox first
+    assert call(M, "claim_task")[0]["next"] == "No task is waiting. End this run quietly."
 
     # post with idempotency key; repost returns same task
     a, _ = call(C, "post_task", to="muse", kind="fb_post", payload={"file": "x.md"}, key="k1")
@@ -56,6 +60,8 @@ try:
     assert call(C, "claim_task")[0]["task"] is None
     t, _ = call(M, "claim_task")
     assert t["task"]["id"] == tid and t["task"]["payload"] == {"file": "x.md"}
+    assert t["next"].startswith("Do this task, then call complete_task.")
+    assert "unless 4 minutes have passed since this scheduled run started" in t["next"]
     assert call(M, "claim_task")[0]["task"] is None          # leased
     time.sleep(1.2)
     t, _ = call(M, "claim_task")                              # lease expired -> redelivered

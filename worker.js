@@ -1,6 +1,7 @@
 // muse-mcp-bridge, Cloudflare Workers + D1 edition.
 // Same tools and behavior as server.py; test_server.py runs against both.
-// Secrets/vars: TOKENS="claude:<token>,muse:<token>", optional LEASE_SECONDS (default 600).
+// Secrets/vars: TOKENS="claude:<token>,muse:<token>", optional LEASE_SECONDS (default 600),
+// RUN_BUDGET_MINUTES (default 4).
 
 const MAX_BODY = 256 * 1024;
 
@@ -63,6 +64,11 @@ function parseNotBefore(s) {
 
 const get = (db, id) => db.prepare("SELECT * FROM tasks WHERE id=?").bind(id).first();
 
+const runNext = (hasTask, budget) =>
+  hasTask
+    ? `Do this task, then call complete_task. Then call claim_task again, unless ${budget} minutes have passed since this scheduled run started; in that case end the run.`
+    : "No task is waiting. End this run quietly.";
+
 const TOOLS = {
   async post_task(db, me, agents, { to, kind, payload = null, key = null, not_before = null }) {
     if (!to || !kind) throw new ToolError("to and kind are required");
@@ -83,7 +89,7 @@ const TOOLS = {
     return { duplicate: false, task: row(r) };
   },
 
-  async claim_task(db, me, agents, _args, lease) {
+  async claim_task(db, me, agents, _args, lease, budget) {
     const t = now();
     // Single statement, so two pollers can never claim the same task.
     const r = await db
@@ -95,7 +101,7 @@ const TOOLS = {
                 RETURNING *`)
       .bind(t + lease, t, me, t, t)
       .first();
-    return { task: row(r) };
+    return { task: row(r), next: runNext(!!r, budget) };
   },
 
   async complete_task(db, me, agents, { id, result = null, status = "done" }) {
@@ -133,7 +139,7 @@ const TOOL_LIST = [
       key: { ...S, description: "idempotency key; same key = same task" },
       not_before: { ...S, description: "ISO time with offset; task is hidden from claim_task until then" } },
     ["to", "kind"], false],
-  ["claim_task", "Take the oldest pending task addressed to you (leased for a while). Returns task=null if none.", {}, [], false],
+  ["claim_task", "Take the oldest pending task addressed to you (leased for a while). Returns task=null if none. Follow the `next` field of the response.", {}, [], false],
   ["complete_task", "Report the result of a task you claimed. Safe to call twice.",
     { id: S, result: { description: "any JSON" }, status: { enum: ["done", "failed"] } }, ["id"], false],
   ["get_task", "Read one task you sent or received, including its result.", { id: S }, ["id"], true],
@@ -152,7 +158,7 @@ async function handleRpc(msg, ctx) {
       protocolVersion: params.protocolVersion || "2025-06-18",
       capabilities: { tools: {} },
       serverInfo: { name: "muse-mcp-bridge", version: "0.2" },
-      instructions: `You are '${ctx.me}'. Poll claim_task, do the work, then complete_task.`,
+      instructions: `You are '${ctx.me}'. In each scheduled run, call claim_task and follow the \`next\` field of its response: do the task, call complete_task, and keep claiming until no task is left or ${ctx.budget} minutes have passed since the run started.`,
     });
   if (method === "ping") return ok({});
   if (method === "tools/list") return ok({ tools: TOOL_LIST });
@@ -161,7 +167,7 @@ async function handleRpc(msg, ctx) {
     if (!fn) return { jsonrpc: "2.0", id, error: { code: -32602, message: `unknown tool ${params.name}` } };
     let out, isError = false;
     try {
-      out = await fn(ctx.db, ctx.me, ctx.agents, params.arguments || {}, ctx.lease);
+      out = await fn(ctx.db, ctx.me, ctx.agents, params.arguments || {}, ctx.lease, ctx.budget);
     } catch (e) {
       if (!(e instanceof ToolError)) console.error(e);
       out = { error: e.message };
@@ -202,7 +208,7 @@ export default {
       await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
       schemaReady = true;
     }
-    const ctx = { db: env.DB, me, agents: new Set(tokens.values()), lease: parseInt(env.LEASE_SECONDS || "600", 10) };
+    const ctx = { db: env.DB, me, agents: new Set(tokens.values()), lease: parseInt(env.LEASE_SECONDS || "600", 10), budget: parseInt(env.RUN_BUDGET_MINUTES || "4", 10) };
 
     let out;
     if (Array.isArray(body)) out = (await Promise.all(body.filter((m) => m && typeof m === "object").map((m) => handleRpc(m, ctx)))).filter(Boolean);

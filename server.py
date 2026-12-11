@@ -19,6 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("PORT", 8787))
 DB_PATH = os.environ.get("DB", os.path.join(HERE, "inbox.db"))
 LEASE_SECONDS = int(os.environ.get("LEASE_SECONDS", 600))
+RUN_BUDGET_MINUTES = int(os.environ.get("RUN_BUDGET_MINUTES", 4))
 MAX_BODY = 256 * 1024
 TOKENS = {}  # token -> agent name
 for pair in filter(None, os.environ.get("TOKENS", "").split(",")):
@@ -89,6 +90,15 @@ def post_task(me, to, kind, payload=None, key=None, not_before=None):
         return {"duplicate": False, "task": row(db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone())}
 
 
+def run_next(has_task):
+    # The run-loop policy lives here, so tuning it never requires editing the claimer's prompt.
+    if has_task:
+        return (f"Do this task, then call complete_task. Then call claim_task again, unless "
+                f"{RUN_BUDGET_MINUTES} minutes have passed since this scheduled run started; "
+                "in that case end the run.")
+    return "No task is waiting. End this run quietly."
+
+
 def claim_task(me):
     now = time.time()
     with lock:
@@ -97,10 +107,10 @@ def claim_task(me):
                           (status='pending' OR (status='claimed' AND lease_until<?))
                           ORDER BY created_at LIMIT 1""", (me, now, now)).fetchone()
         if r is None:
-            return {"task": None}
+            return {"task": None, "next": run_next(False)}
         db.execute("UPDATE tasks SET status='claimed', attempts=attempts+1, lease_until=?, updated_at=? WHERE id=?",
                    (now + LEASE_SECONDS, now, r["id"]))
-        return {"task": row(db.execute("SELECT * FROM tasks WHERE id=?", (r["id"],)).fetchone())}
+        return {"task": row(db.execute("SELECT * FROM tasks WHERE id=?", (r["id"],)).fetchone()), "next": run_next(True)}
 
 
 def complete_task(me, id, result=None, status="done"):
@@ -143,7 +153,7 @@ TOOLS = {
                    "payload": OBJ, "key": {**S, "description": "idempotency key; same key = same task"},
                    "not_before": {**S, "description": "ISO time with offset; task is hidden from claim_task until then"}},
                   ["to", "kind"], False),
-    "claim_task": (claim_task, "Take the oldest pending task addressed to you (leased for a while). Returns task=null if none.",
+    "claim_task": (claim_task, "Take the oldest pending task addressed to you (leased for a while). Returns task=null if none. Follow the `next` field of the response.",
                    {}, [], False),
     "complete_task": (complete_task, "Report the result of a task you claimed. Safe to call twice.",
                       {"id": S, "result": {"description": "any JSON"}, "status": {"enum": ["done", "failed"]}},
@@ -164,7 +174,7 @@ def handle_rpc(me, msg):
     if method == "initialize":
         return ok({"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
                    "serverInfo": {"name": "muse-mcp-bridge", "version": "0.1"},
-                   "instructions": f"You are '{me}'. Poll claim_task, do the work, then complete_task."})
+                   "instructions": f"You are '{me}'. In each scheduled run, call claim_task and follow the `next` field of its response: do the task, call complete_task, and keep claiming until no task is left or {RUN_BUDGET_MINUTES} minutes have passed since the run started."})
     if method == "ping":
         return ok({})
     if method == "tools/list":
