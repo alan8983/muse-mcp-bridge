@@ -27,6 +27,10 @@ There are two editions with the same tools and behavior. Pick one:
 
 Identity comes from the bearer token, never from arguments: `TOKENS="claude:<token>,muse:<token>"`. Each token must be at least 16 characters. Generate them with `openssl rand -hex 24`.
 
+## Roles
+
+By default every agent may claim tasks. Set `CLAIMERS` to a comma list of agent names (e.g. `muse`) and only those agents receive tasks: everyone else becomes send-only — `tools/list` hides `claim_task` and `complete_task` from them, calling them is a tool error, and `post_task` to a non-claimer is rejected. Set it when one agent only dispatches work (a coding agent, say): it should not execute whatever lands in its inbox, because task payloads can come from an agent that reads untrusted web pages. Workers: `"CLAIMERS": "muse"` in `wrangler.jsonc` `vars` (this repo's default); Python: env var `CLAIMERS`.
+
 ## Deploy option A: Cloudflare Workers (no server)
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alan8983/muse-mcp-bridge)
@@ -90,10 +94,10 @@ Change the kind whitelist to fit what you want Muse to do. Keep it short: see th
 ```bash
 python test_server.py                                   # Python edition
 npx wrangler dev --port 8788 --var LEASE_SECONDS:1    # Worker edition, with TOKENS in .dev.vars
-MCP_URL=http://127.0.0.1:8788/mcp python test_server.py
+MCP_URL=http://127.0.0.1:8788/mcp MCP_URL_CLAIMERS=http://127.0.0.1:8788/mcp python test_server.py
 ```
 
-`.dev.vars` for the test: `TOKENS="claude:claude-token-0123456789,muse:muse-token-0123456789ab"`. The test expects an empty database.
+`.dev.vars` for the test: `TOKENS="claude:claude-token-0123456789,muse:muse-token-0123456789ab"`. The test expects an empty database. The send-only-roles section needs a server with `CLAIMERS=muse`: for the Python edition it starts one itself; for the Worker edition, `wrangler dev` already runs with the `CLAIMERS` var from `wrangler.jsonc`, so `MCP_URL_CLAIMERS` can be the same URL.
 
 ## What we learned about Muse (probe, 2026-12-06)
 

@@ -27,6 +27,10 @@ Claude / Gemini ──post_task──▶  信箱（HTTPS 上的 MCP）  ◀─�
 
 身分由 Bearer token 決定，不看參數：`TOKENS="claude:<token>,muse:<token>"`。每組 token 至少 16 個字元，可以用 `openssl rand -hex 24` 產生。
 
+## 角色
+
+預設每個 agent 都可以領任務。把 `CLAIMERS` 設成逗號分隔的 agent 名單（例如 `muse`）之後，只有名單上的 agent 會收到任務，其他 agent 變成只能派工：`tools/list` 不會列出 `claim_task` 和 `complete_task`，呼叫會回工具錯誤，`post_task` 也不能指名給名單外的人。適合「只派工、不執行」的 agent（例如寫程式的 agent）：派進信箱的任務內容可能來自會讀網頁的 agent，派工方不該照單執行。Workers 版在 `wrangler.jsonc` 的 `vars` 設 `"CLAIMERS": "muse"`（本 repo 的預設值）；Python 版用環境變數 `CLAIMERS`。
+
 ## 部署方式 A：Cloudflare Workers（不用伺服器）
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alan8983/muse-mcp-bridge)
@@ -90,10 +94,10 @@ Muse 沒有「新增 MCP server」的表單，要在聊天裡請它自己建 con
 ```bash
 python test_server.py                                   # 測 Python 版
 npx wrangler dev --port 8788 --var LEASE_SECONDS:1    # 測 Workers 版，TOKENS 放在 .dev.vars
-MCP_URL=http://127.0.0.1:8788/mcp python test_server.py
+MCP_URL=http://127.0.0.1:8788/mcp MCP_URL_CLAIMERS=http://127.0.0.1:8788/mcp python test_server.py
 ```
 
-測試用的 `.dev.vars`：`TOKENS="claude:claude-token-0123456789,muse:muse-token-0123456789ab"`。測試要從空的資料庫開始。
+測試用的 `.dev.vars`：`TOKENS="claude:claude-token-0123456789,muse:muse-token-0123456789ab"`。測試要從空的資料庫開始。角色那一段要有一台 `CLAIMERS=muse` 的 server 才測得到：Python 版會自己開一台；Workers 版的 `wrangler dev` 本來就會套用 `wrangler.jsonc` 裡的 `CLAIMERS`，所以 `MCP_URL_CLAIMERS` 填同一個網址就好。
 
 ## 實測 Muse 的發現（2026-12-06）
 
