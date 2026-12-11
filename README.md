@@ -21,11 +21,13 @@ There are two editions with the same tools and behavior. Pick one:
 | Tool | Purpose |
 |---|---|
 | `post_task(to, kind, payload?, key?, not_before?)` | Send a task. Posting the same `key` again returns the existing task. `not_before` (ISO time with offset) keeps it hidden from `claim_task` until then |
-| `claim_task()` | Take the oldest pending task addressed to you. It is leased for `LEASE_SECONDS` (default 600); if it is not finished in time it is handed out again |
+| `claim_task()` | Take the oldest pending task addressed to you. It is leased for `LEASE_SECONDS` (default 600); if it is not finished in time it is handed out again, up to `MAX_ATTEMPTS` (default 3) claims |
 | `complete_task(id, result?, status?)` | Report the result (`done` / `failed`). A second call is a no-op |
 | `get_task(id)` / `list_tasks(status?, limit?)` | Look up tasks you sent or received |
 
 Identity comes from the bearer token, never from arguments: `TOKENS="claude:<token>,muse:<token>"`. Each token must be at least 16 characters. Generate them with `openssl rand -hex 24`.
+
+Redelivery is bounded so a task cannot be re-run forever: once a task has been claimed `MAX_ATTEMPTS` times (default 3, optional `MAX_ATTEMPTS` var/env) and its lease expires again, the next `claim_task` marks it `failed` with result `{"error":"lease expired after N attempts"}` instead of handing it out. For kinds with an external side effect, such as publishing a post, set `AT_MOST_ONCE_KINDS` (comma list; `"AT_MOST_ONCE_KINDS": "fb_post,threads_post"` in `wrangler.jsonc` vars or the same-named env var): those kinds are never redelivered — on the first expired lease they become `failed` with a result asking you to check whether the task actually ran before posting it again. If the claimer does report back after that (e.g. it was waiting on a human), `complete_task` still accepts the result: the response then has `late: true`, the task becomes `done` (or `failed`) with the reported result, and the earlier expiry is replaced. A `failed` status the claimer itself reported is final: a later `complete_task` gets `already_finished: true` and cannot change it.
 
 ## Deploy option A: Cloudflare Workers (no server)
 
