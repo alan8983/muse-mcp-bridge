@@ -94,6 +94,22 @@ try:
     assert g["task"]["status"] == "failed" and g["task"]["result"] == \
         {"error": "lease expired; fb_post is at-most-once and was not redelivered. Check whether it ran before posting it again."}
 
+    # late completion: the claimer reports after the lease expired; the result is not lost
+    d, _ = call(M, "complete_task", id=oid, result={"url": "x"})
+    assert not d["already_finished"] and d["late"] is True \
+        and d["task"]["status"] == "done" and d["task"]["result"] == {"url": "x"}
+    d2, _ = call(M, "complete_task", id=oid, result={"url": "y"})
+    assert d2["already_finished"] and not d2.get("late") and d2["task"]["result"] == {"url": "x"}
+
+    # a failure the claimer itself reported is final, even to a later done
+    p, _ = call(C, "post_task", to="muse", kind="ping", payload={"n": 3})
+    pid2 = p["task"]["id"]
+    assert call(M, "claim_task")[0]["task"]["id"] == pid2
+    call(M, "complete_task", id=pid2, status="failed", result="boom")
+    d, _ = call(M, "complete_task", id=pid2, status="done", result={"url": "z"})
+    assert d["already_finished"] and not d.get("late") \
+        and d["task"]["status"] == "failed" and d["task"]["result"] == "boom"
+
     # not_before hides a task until its time; naive times are rejected
     assert call(C, "post_task", to="muse", kind="x", not_before="2026-12-10")[1] is True
     f, _ = call(C, "post_task", to="muse", kind="later", not_before="2099-01-01T00:00:00+08:00")
@@ -104,7 +120,7 @@ try:
 
     g, _ = call(C, "get_task", id=tid)
     assert g["task"]["status"] == "done"
-    assert len(call(C, "list_tasks", status="done")[0]["tasks"]) == 1
+    assert len(call(C, "list_tasks", status="done")[0]["tasks"]) == 2   # tid and oid (late completion)
     assert len(call(C, "list_tasks", status="pending")[0]["tasks"]) == 1   # only "later"
     assert call(M, "complete_task", id=tid, status="bogus")[1] is True
     print("ok")

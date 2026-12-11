@@ -16,6 +16,7 @@ const SCHEMA = [
     status TEXT NOT NULL DEFAULT 'pending',
     result TEXT,
     attempts INTEGER NOT NULL DEFAULT 0,
+    lease_expired INTEGER NOT NULL DEFAULT 0,
     lease_until REAL,
     not_before REAL,
     created_at REAL NOT NULL,
@@ -33,6 +34,7 @@ function row(r) {
   if (!r) return null;
   return {
     ...r,
+    lease_expired: !!r.lease_expired,
     payload: JSON.parse(r.payload),
     result: r.result == null ? null : JSON.parse(r.result),
     created_at: iso(r.created_at),
@@ -90,11 +92,11 @@ const TOOLS = {
     // at-most-once kind or a task past MAX_ATTEMPTS is failed instead of redelivered.
     const stmts = [];
     if (once.length)
-      stmts.push(db.prepare(`UPDATE tasks SET status='failed', lease_until=NULL, updated_at=?,
+      stmts.push(db.prepare(`UPDATE tasks SET status='failed', lease_until=NULL, lease_expired=1, updated_at=?,
               result='{"error":"lease expired; ' || kind || ' is at-most-once and was not redelivered. Check whether it ran before posting it again."}'
               WHERE recipient=? AND status='claimed' AND lease_until<? AND kind IN (${once.map(() => "?").join(",")})`)
         .bind(t, me, t, ...once));
-    stmts.push(db.prepare(`UPDATE tasks SET status='failed', lease_until=NULL, updated_at=?,
+    stmts.push(db.prepare(`UPDATE tasks SET status='failed', lease_until=NULL, lease_expired=1, updated_at=?,
             result='{"error":"lease expired after ' || attempts || ' attempts"}'
             WHERE recipient=? AND status='claimed' AND lease_until<? AND attempts>=?`).bind(t, me, t, max));
     // Single statement, so two pollers can never claim the same task.
@@ -113,7 +115,16 @@ const TOOLS = {
     if (status !== "done" && status !== "failed") throw new ToolError("status must be 'done' or 'failed'");
     const r = await get(db, id);
     if (!r || r.recipient !== me) throw new ToolError(`no task '${id}' addressed to ${me}`);
-    if (r.status === "done" || r.status === "failed") return { already_finished: true, task: row(r) };
+    if (r.status === "done" || (r.status === "failed" && !r.lease_expired)) return { already_finished: true, task: row(r) };
+    if (r.status === "failed") {
+      // The lease expired while the claimer was still working; accept the late result.
+      const u = await db
+        .prepare(`UPDATE tasks SET status=?, result=?, lease_until=NULL, lease_expired=0, updated_at=?
+                  WHERE id=? AND status='failed' AND lease_expired=1 RETURNING *`)
+        .bind(status, JSON.stringify(result), now(), id)
+        .first();
+      return u ? { already_finished: false, late: true, task: row(u) } : { already_finished: true, task: row(await get(db, id)) };
+    }
     const u = await db
       .prepare(`UPDATE tasks SET status=?, result=?, lease_until=NULL, updated_at=?
                 WHERE id=? AND status NOT IN ('done','failed') RETURNING *`)
@@ -145,7 +156,7 @@ const TOOL_LIST = [
       not_before: { ...S, description: "ISO time with offset; task is hidden from claim_task until then" } },
     ["to", "kind"], false],
   ["claim_task", "Take the oldest pending task addressed to you (leased for a while). Returns task=null if none.", {}, [], false],
-  ["complete_task", "Report the result of a task you claimed. Safe to call twice.",
+  ["complete_task", "Report the result of a task you claimed. Safe to call twice. Also accepted after the lease expired (the response then has late: true).",
     { id: S, result: { description: "any JSON" }, status: { enum: ["done", "failed"] } }, ["id"], false],
   ["get_task", "Read one task you sent or received, including its result.", { id: S }, ["id"], true],
   ["list_tasks", "Recent tasks you sent or received, newest first.",
@@ -211,6 +222,9 @@ export default {
 
     if (!schemaReady) {
       await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
+      try { // DBs created before the column existed; duplicate column = already migrated
+        await env.DB.prepare("ALTER TABLE tasks ADD COLUMN lease_expired INTEGER NOT NULL DEFAULT 0").run();
+      } catch {}
       schemaReady = true;
     }
     const ctx = {

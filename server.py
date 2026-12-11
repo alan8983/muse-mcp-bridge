@@ -10,7 +10,8 @@ Delivery is at-least-once (Muse retries dropped calls), so:
   - claim_task leases a task for LEASE_SECONDS; an unfinished lease is handed out again,
     at most MAX_ATTEMPTS (default 3) times. Kinds in AT_MOST_ONCE_KINDS are never
     redelivered: an expired lease fails them instead.
-  - complete_task on an already finished task is a no-op.
+  - complete_task on an already finished task is a no-op; after an expired lease it still
+    accepts the result (response has late: true).
 """
 import json, os, sqlite3, sys, threading, time, uuid
 from datetime import datetime
@@ -45,6 +46,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   status TEXT NOT NULL DEFAULT 'pending',   -- pending | claimed | done | failed
   result TEXT,
   attempts INTEGER NOT NULL DEFAULT 0,
+  lease_expired INTEGER NOT NULL DEFAULT 0,  -- lease expired and the task was failed for that
   lease_until REAL,
   not_before REAL,                          -- not claimable before this time
   created_at REAL NOT NULL,
@@ -54,6 +56,8 @@ CREATE INDEX IF NOT EXISTS tasks_queue ON tasks(recipient, status, created_at);
 """)
 if "not_before" not in [c[1] for c in db.execute("PRAGMA table_info(tasks)")]:
     db.execute("ALTER TABLE tasks ADD COLUMN not_before REAL")  # DBs created by v0.1
+if "lease_expired" not in [c[1] for c in db.execute("PRAGMA table_info(tasks)")]:
+    db.execute("ALTER TABLE tasks ADD COLUMN lease_expired INTEGER NOT NULL DEFAULT 0")  # DBs created by v0.2
 lock = threading.Lock()  # ponytail: one global lock, fine for a few agents polling once a minute
 
 
@@ -63,6 +67,7 @@ def row(r):
     d = dict(r)
     d["payload"] = json.loads(d["payload"])
     d["result"] = json.loads(d["result"]) if d["result"] is not None else None
+    d["lease_expired"] = bool(d["lease_expired"])
     for k in ("created_at", "updated_at", "lease_until", "not_before"):
         if d[k]:
             d[k] = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(d[k]))
@@ -100,11 +105,11 @@ def claim_task(me):
         # at-most-once kind or a task past MAX_ATTEMPTS is failed instead of redelivered.
         if AT_MOST_ONCE_KINDS:
             ph = ",".join("?" * len(AT_MOST_ONCE_KINDS))
-            db.execute(f"""UPDATE tasks SET status='failed', lease_until=NULL, updated_at=?,
+            db.execute(f"""UPDATE tasks SET status='failed', lease_until=NULL, lease_expired=1, updated_at=?,
                            result='{{"error":"lease expired; ' || kind || ' is at-most-once and was not redelivered. Check whether it ran before posting it again."}}'
                            WHERE recipient=? AND status='claimed' AND lease_until<? AND kind IN ({ph})""",
                        (now, me, now, *AT_MOST_ONCE_KINDS))
-        db.execute("""UPDATE tasks SET status='failed', lease_until=NULL, updated_at=?,
+        db.execute("""UPDATE tasks SET status='failed', lease_until=NULL, lease_expired=1, updated_at=?,
                       result='{"error":"lease expired after ' || attempts || ' attempts"}'
                       WHERE recipient=? AND status='claimed' AND lease_until<? AND attempts>=?""",
                    (now, me, now, MAX_ATTEMPTS))
@@ -126,8 +131,15 @@ def complete_task(me, id, result=None, status="done"):
         r = db.execute("SELECT * FROM tasks WHERE id=?", (id,)).fetchone()
         if r is None or r["recipient"] != me:
             raise ToolError(f"no task {id!r} addressed to {me}")
-        if r["status"] in ("done", "failed"):
+        if r["status"] == "done" or (r["status"] == "failed" and not r["lease_expired"]):
             return {"already_finished": True, "task": row(r)}
+        if r["status"] == "failed":  # lease expired while the claimer was still working
+            u = db.execute("""UPDATE tasks SET status=?, result=?, lease_until=NULL, lease_expired=0, updated_at=?
+                              WHERE id=? AND status='failed' AND lease_expired=1""",
+                           (status, json.dumps(result, ensure_ascii=False), time.time(), id))
+            if u.rowcount:
+                return {"already_finished": False, "late": True, "task": row(db.execute("SELECT * FROM tasks WHERE id=?", (id,)).fetchone())}
+            return {"already_finished": True, "task": row(db.execute("SELECT * FROM tasks WHERE id=?", (id,)).fetchone())}
         db.execute("UPDATE tasks SET status=?, result=?, lease_until=NULL, updated_at=? WHERE id=?",
                    (status, json.dumps(result, ensure_ascii=False), time.time(), id))
         return {"already_finished": False, "task": row(db.execute("SELECT * FROM tasks WHERE id=?", (id,)).fetchone())}
@@ -161,7 +173,7 @@ TOOLS = {
                   ["to", "kind"], False),
     "claim_task": (claim_task, "Take the oldest pending task addressed to you (leased for a while). Returns task=null if none.",
                    {}, [], False),
-    "complete_task": (complete_task, "Report the result of a task you claimed. Safe to call twice.",
+    "complete_task": (complete_task, "Report the result of a task you claimed. Safe to call twice. Also accepted after the lease expired (the response then has late: true).",
                       {"id": S, "result": {"description": "any JSON"}, "status": {"enum": ["done", "failed"]}},
                       ["id"], False),
     "get_task": (get_task, "Read one task you sent or received, including its result.", {"id": S}, ["id"], True),

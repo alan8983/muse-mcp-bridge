@@ -27,7 +27,7 @@ Claude / Gemini ──post_task──▶  信箱（HTTPS 上的 MCP）  ◀─�
 
 身分由 Bearer token 決定，不看參數：`TOKENS="claude:<token>,muse:<token>"`。每組 token 至少 16 個字元，可以用 `openssl rand -hex 24` 產生。
 
-重新派出不會無限次：任務被領超過 `MAX_ATTEMPTS` 次（預設 3，可用同名 var／環境變數調整）後鎖定又過期時，下一次 `claim_task` 會把它標成 `failed`，result 是 `{"error":"lease expired after N attempts"}`，不會再派出去。對有外部副作用的 kind（例如發文），請設定 `AT_MOST_ONCE_KINDS`（逗號清單；`wrangler.jsonc` 的 vars 寫 `"AT_MOST_ONCE_KINDS": "fb_post,threads_post"`，Python 版設同名環境變數）：這幾種 kind 的任務不會重新派出，鎖定一過期就標成 `failed`，result 會提醒你先確認任務是否已經執行過，再決定要不要重新派一次。
+重新派出不會無限次：任務被領超過 `MAX_ATTEMPTS` 次（預設 3，可用同名 var／環境變數調整）後鎖定又過期時，下一次 `claim_task` 會把它標成 `failed`，result 是 `{"error":"lease expired after N attempts"}`，不會再派出去。對有外部副作用的 kind（例如發文），請設定 `AT_MOST_ONCE_KINDS`（逗號清單；`wrangler.jsonc` 的 vars 寫 `"AT_MOST_ONCE_KINDS": "fb_post,threads_post"`，Python 版設同名環境變數）：這幾種 kind 的任務不會重新派出，鎖定一過期就標成 `failed`，result 會提醒你先確認任務是否已經執行過，再決定要不要重新派一次。如果領任務的一方在那之後才回報（例如當時在等人處理），`complete_task` 還是會收下結果：回應會帶 `late: true`，任務會變成 `done`（或 `failed`）並以回報的結果取代原本的過期失敗。若 `failed` 是領任務一方自己回報的，就是最終結果：之後再呼叫 `complete_task` 只會拿到 `already_finished: true`，改不了它。
 
 ## 部署方式 A：Cloudflare Workers（不用伺服器）
 
