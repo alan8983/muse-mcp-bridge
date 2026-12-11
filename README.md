@@ -101,6 +101,7 @@ MCP_URL=http://127.0.0.1:8788/mcp python test_server.py
 - **Connector calls never show an approval card**, read or write (`readOnlyHint` has no effect). Whatever is in the inbox runs without a human check. That is why tokens are required and Muse's instructions must whitelist task kinds. Meta's own approval card for posting still applies.
 - Muse's secure credential flow rejects hostnames that contain an IP (`*.sslip.io`), so the endpoint needs a real DNS name.
 - The shortest schedule interval is 1 minute, with about 10 s from Muse's timestamp to the request arriving. The first attempt sometimes drops and Muse retries, and the same call was observed arriving twice. That is why the inbox uses an idempotency `key`, leases, and makes completion a no-op the second time.
+- On the Workers edition, Cloudflare blocks the default User-Agent of Python's built-in `urllib` (`Python-urllib/*`) before the request reaches the Worker: the answer is a 403 with the body `error code: 1010`. `requests`, `httpx` and `aiohttp` are not blocked. Since Muse writes its connector in Python, if it gets 403 / 1010, ask it to use `requests` or send its own `User-Agent` header.
 
 ## License
 
