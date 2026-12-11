@@ -6,7 +6,7 @@ Identity comes from the bearer token, never from tool arguments:
     TOKENS="claude:<long-random>,muse:<long-random>" python server.py
 
 Delivery is at-least-once (Muse retries dropped calls), so:
-  - post_task takes an optional `key`; reposting the same key returns the existing task.
+  - post_task takes an optional `key`; reposting the same key as the same sender returns the existing task.
   - claim_task leases a task for LEASE_SECONDS; an unfinished lease is handed out again.
   - complete_task on an already finished task is a no-op.
 """
@@ -27,13 +27,9 @@ for pair in filter(None, os.environ.get("TOKENS", "").split(",")):
         sys.exit(f"token for {agent!r} must be at least 16 chars and not a sample value")
     TOKENS[tok.strip()] = agent.strip()
 
-db = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
-db.row_factory = sqlite3.Row
-db.executescript("""
-PRAGMA journal_mode=WAL;
-CREATE TABLE IF NOT EXISTS tasks (
+TASKS_DDL = """CREATE TABLE {name} (
   id TEXT PRIMARY KEY,
-  key TEXT UNIQUE,
+  key TEXT,
   sender TEXT NOT NULL,
   recipient TEXT NOT NULL,
   kind TEXT NOT NULL,
@@ -44,12 +40,26 @@ CREATE TABLE IF NOT EXISTS tasks (
   lease_until REAL,
   not_before REAL,                          -- not claimable before this time
   created_at REAL NOT NULL,
-  updated_at REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS tasks_queue ON tasks(recipient, status, created_at);
-""")
+  updated_at REAL NOT NULL,
+  UNIQUE(sender, key)
+)"""
+db = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
+db.row_factory = sqlite3.Row
+db.executescript("PRAGMA journal_mode=WAL;\n" + TASKS_DDL.format(name="IF NOT EXISTS tasks") + ";\n"
+                 + "CREATE INDEX IF NOT EXISTS tasks_queue ON tasks(recipient, status, created_at);")
 if "not_before" not in [c[1] for c in db.execute("PRAGMA table_info(tasks)")]:
     db.execute("ALTER TABLE tasks ADD COLUMN not_before REAL")  # DBs created by v0.1
+old = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'").fetchone()
+if old and "key TEXT UNIQUE" in old[0]:
+    # SQLite can't drop a column constraint: rebuild the table (one transaction), or a sender
+    # could read another agent's task by key.
+    db.execute("BEGIN")
+    db.execute(TASKS_DDL.format(name="tasks_new"))
+    db.execute("INSERT INTO tasks_new SELECT id,key,sender,recipient,kind,payload,status,result,attempts,lease_until,not_before,created_at,updated_at FROM tasks")
+    db.execute("DROP TABLE tasks")
+    db.execute("ALTER TABLE tasks_new RENAME TO tasks")
+    db.execute("CREATE INDEX IF NOT EXISTS tasks_queue ON tasks(recipient, status, created_at)")
+    db.execute("COMMIT")
 lock = threading.Lock()  # ponytail: one global lock, fine for a few agents polling once a minute
 
 
@@ -80,7 +90,7 @@ def post_task(me, to, kind, payload=None, key=None, not_before=None):
     now = time.time()
     with lock:
         if key:
-            old = db.execute("SELECT * FROM tasks WHERE key=?", (key,)).fetchone()
+            old = db.execute("SELECT * FROM tasks WHERE sender=? AND key=?", (me, key)).fetchone()
             if old:
                 return {"duplicate": True, "task": row(old)}
         tid = uuid.uuid4().hex[:12]

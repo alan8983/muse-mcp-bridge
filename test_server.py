@@ -82,6 +82,12 @@ try:
     assert len(call(C, "list_tasks", status="done")[0]["tasks"]) == 1
     assert len(call(C, "list_tasks", status="pending")[0]["tasks"]) == 1   # only "later"
     assert call(M, "complete_task", id=tid, status="bogus")[1] is True
+
+    # a key reused by a different sender is a fresh task; it must not leak the other agent's task
+    a, _ = call(C, "post_task", to="muse", kind="ping", payload={"note": "claude-private"}, key="k-shared")
+    b, _ = call(M, "post_task", to="claude", kind="ping", payload={"note": "muse-private"}, key="k-shared")
+    assert not a["duplicate"] and not b["duplicate"] and b["task"]["id"] != a["task"]["id"]
+    assert b["task"]["sender"] == "muse" and "claude-private" not in json.dumps(b)
     print("ok")
 finally:
     if proc:

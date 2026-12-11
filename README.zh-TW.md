@@ -20,7 +20,7 @@ Claude / Gemini ──post_task──▶  信箱（HTTPS 上的 MCP）  ◀─�
 
 | 工具 | 用途 |
 |---|---|
-| `post_task(to, kind, payload?, key?, not_before?)` | 派任務。同一個 `key` 再派一次，會拿回原本那個任務，不會多一個。`not_before`（帶時區的 ISO 時間）可以讓任務到那個時間之前都領不到 |
+| `post_task(to, kind, payload?, key?, not_before?)` | 派任務。同一個 sender 用同一個 `key` 再派一次，會拿回原本那個任務，不會多一個。`key` 的唯一性按 sender 分開算，不同 agent 用同一個 key 也不會撞到。`not_before`（帶時區的 ISO 時間）可以讓任務到那個時間之前都領不到 |
 | `claim_task()` | 領一個派給你、最早建立的任務。領走後鎖定 `LEASE_SECONDS` 秒（預設 600），時間內沒回報就會重新派出 |
 | `complete_task(id, result?, status?)` | 回報結果（`done` 或 `failed`）。重複呼叫不會有任何改變 |
 | `get_task(id)` / `list_tasks(status?, limit?)` | 查你派出或收到的任務 |
