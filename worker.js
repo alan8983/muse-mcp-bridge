@@ -2,7 +2,9 @@
 // Same tools and behavior as server.py; test_server.py runs against both.
 // Secrets/vars: TOKENS="claude:<token>,muse:<token>", optional LEASE_SECONDS (default 600).
 
-const MAX_BODY = 256 * 1024;
+const MAX_BODY = 32 * 1024; // bytes
+const MAX_OPEN = 100;       // open (pending/claimed) tasks per recipient
+const MAX_BATCH = 20;       // messages per JSON-RPC batch
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS tasks (
@@ -72,6 +74,10 @@ const TOOLS = {
       const old = await db.prepare("SELECT * FROM tasks WHERE key=?").bind(key).first();
       if (old) return { duplicate: true, task: row(old) };
     }
+    const open = await db
+      .prepare("SELECT COUNT(*) AS n FROM tasks WHERE recipient=? AND status IN ('pending','claimed')")
+      .bind(to).first();
+    if (open.n >= MAX_OPEN) throw new ToolError(`inbox for '${to}' is full`);
     const id = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
     const t = now();
     const r = await db
@@ -189,14 +195,22 @@ export default {
     const me = auth.startsWith("Bearer ") ? tokens.get(auth.slice(7)) : undefined;
     if (!me) return json({ error: "unauthorized" }, 401, { "WWW-Authenticate": "Bearer" });
 
-    const text = await request.text();
-    if (text.length > MAX_BODY) return json({ error: "body too large" }, 413);
+    if (env.RATE_LIMITER) {
+      const rl = await env.RATE_LIMITER.limit({ key: me });
+      if (!rl.success) return json({ error: "rate limited" }, 429, { "Retry-After": "60" });
+    }
+
+    const len = request.headers.get("Content-Length");
+    if (len && +len > MAX_BODY) return json({ error: "body too large" }, 413);
+    const raw = await request.arrayBuffer();
+    if (raw.byteLength > MAX_BODY) return json({ error: "body too large" }, 413);
     let body;
     try {
-      body = JSON.parse(text || "null");
+      body = JSON.parse(new TextDecoder().decode(raw) || "null");
     } catch {
       return json({ error: "bad json" }, 400);
     }
+    if (Array.isArray(body) && body.length > MAX_BATCH) return json({ error: "batch too large" }, 400);
 
     if (!schemaReady) {
       await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
@@ -205,8 +219,15 @@ export default {
     const ctx = { db: env.DB, me, agents: new Set(tokens.values()), lease: parseInt(env.LEASE_SECONDS || "600", 10) };
 
     let out;
-    if (Array.isArray(body)) out = (await Promise.all(body.filter((m) => m && typeof m === "object").map((m) => handleRpc(m, ctx)))).filter(Boolean);
-    else if (body && typeof body === "object") out = await handleRpc(body, ctx);
+    if (Array.isArray(body)) {
+      // Sequential, like server.py, so the inbox-full count stays exact within a batch.
+      out = [];
+      for (const m of body) {
+        if (!m || typeof m !== "object") continue;
+        const r = await handleRpc(m, ctx);
+        if (r) out.push(r);
+      }
+    } else if (body && typeof body === "object") out = await handleRpc(body, ctx);
     else return json({ error: "bad json" }, 400);
     return out && (!Array.isArray(out) || out.length) ? json(out) : new Response(null, { status: 202 });
   },
