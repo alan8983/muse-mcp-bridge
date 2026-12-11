@@ -27,6 +27,10 @@ There are two editions with the same tools and behavior. Pick one:
 
 Identity comes from the bearer token, never from arguments: `TOKENS="claude:<token>,muse:<token>"`. Each token must be at least 16 characters. Generate them with `openssl rand -hex 24`.
 
+## Retention
+
+Tasks are not kept forever. A `pending` task that goes unclaimed for `PENDING_TTL_DAYS` days (default 7) is marked `failed` with the result `{"error":"not claimed within 7 days"}`, and `done`/`failed` tasks are deleted after `RETENTION_DAYS` days (default 30); both settings accept `0` to clean immediately. The Worker runs the cleanup daily at 03:17 UTC (cron in `wrangler.jsonc`); `server.py` runs it at startup and then at most once every 24 hours.
+
 ## Deploy option A: Cloudflare Workers (no server)
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alan8983/muse-mcp-bridge)

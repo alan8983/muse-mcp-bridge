@@ -1,6 +1,7 @@
 // muse-mcp-bridge, Cloudflare Workers + D1 edition.
 // Same tools and behavior as server.py; test_server.py runs against both.
-// Secrets/vars: TOKENS="claude:<token>,muse:<token>", optional LEASE_SECONDS (default 600).
+// Secrets/vars: TOKENS="claude:<token>,muse:<token>", optional LEASE_SECONDS (default 600),
+// PENDING_TTL_DAYS (7), RETENTION_DAYS (30).
 
 const MAX_BODY = 256 * 1024;
 
@@ -59,6 +60,24 @@ function parseNotBefore(s) {
   const t = Date.parse(s);
   if (Number.isNaN(t)) throw new ToolError(`bad not_before: ${s}`);
   return t / 1000;
+}
+
+const days = (v, d) => (Number.isFinite(parseInt(v, 10)) ? parseInt(v, 10) : d);
+
+async function ensureSchema(env) {
+  if (schemaReady) return;
+  await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
+  schemaReady = true;
+}
+
+// Daily retention, one transaction: stale pending tasks fail with a reason, old finished tasks are dropped.
+async function cleanup(env, t) {
+  const ttl = days(env.PENDING_TTL_DAYS, 7), keep = days(env.RETENTION_DAYS, 30);
+  await env.DB.batch([
+    env.DB.prepare("UPDATE tasks SET status='failed', result=?, updated_at=? WHERE status='pending' AND created_at<?")
+      .bind(JSON.stringify({ error: `not claimed within ${ttl} days` }), t, t - ttl * 86400),
+    env.DB.prepare("DELETE FROM tasks WHERE status IN ('done','failed') AND updated_at<?").bind(t - keep * 86400),
+  ]);
 }
 
 const get = (db, id) => db.prepare("SELECT * FROM tasks WHERE id=?").bind(id).first();
@@ -176,6 +195,11 @@ const json = (body, status = 200, headers = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
 
 export default {
+  async scheduled(event, env) { // cron "17 3 * * *": daily cleanup
+    await ensureSchema(env);
+    await cleanup(env, now());
+  },
+
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
     if (path !== "/mcp") return new Response(null, { status: 404 });
@@ -198,10 +222,7 @@ export default {
       return json({ error: "bad json" }, 400);
     }
 
-    if (!schemaReady) {
-      await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
-      schemaReady = true;
-    }
+    await ensureSchema(env);
     const ctx = { db: env.DB, me, agents: new Set(tokens.values()), lease: parseInt(env.LEASE_SECONDS || "600", 10) };
 
     let out;
