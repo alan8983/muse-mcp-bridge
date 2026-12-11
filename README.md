@@ -20,7 +20,7 @@ There are two editions with the same tools and behavior. Pick one:
 
 | Tool | Purpose |
 |---|---|
-| `post_task(to, kind, payload?, key?, not_before?)` | Send a task. Posting the same `key` again returns the existing task. `not_before` (ISO time with offset) keeps it hidden from `claim_task` until then |
+| `post_task(to, kind, payload?, key?, not_before?)` | Send a task. Re-posting the same `key` from the same sender returns the existing task. Keys are unique per sender, so different agents may reuse a key |
 | `claim_task()` | Take the oldest pending task addressed to you. It is leased for `LEASE_SECONDS` (default 600); if it is not finished in time it is handed out again |
 | `complete_task(id, result?, status?)` | Report the result (`done` / `failed`). A second call is a no-op |
 | `get_task(id)` / `list_tasks(status?, limit?)` | Look up tasks you sent or received |

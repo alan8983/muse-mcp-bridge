@@ -4,21 +4,32 @@
 
 const MAX_BODY = 256 * 1024;
 
+const TASKS = `(
+  id TEXT PRIMARY KEY,
+  key TEXT,
+  sender TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  result TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  lease_until REAL,
+  not_before REAL,
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL,
+  UNIQUE(sender, key))`;
 const SCHEMA = [
-  `CREATE TABLE IF NOT EXISTS tasks (
-    id TEXT PRIMARY KEY,
-    key TEXT UNIQUE,
-    sender TEXT NOT NULL,
-    recipient TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending',
-    result TEXT,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    lease_until REAL,
-    not_before REAL,
-    created_at REAL NOT NULL,
-    updated_at REAL NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS tasks ${TASKS}`,
+  `CREATE INDEX IF NOT EXISTS tasks_queue ON tasks(recipient, status, created_at)`,
+];
+// SQLite can't drop a column constraint: if the table still has the old UNIQUE on key alone,
+// rebuild it (one batch = one transaction), or a sender could read another agent's task by key.
+const MIGRATE = [
+  `CREATE TABLE tasks_new ${TASKS}`,
+  `INSERT INTO tasks_new SELECT id,key,sender,recipient,kind,payload,status,result,attempts,lease_until,not_before,created_at,updated_at FROM tasks`,
+  `DROP TABLE tasks`,
+  `ALTER TABLE tasks_new RENAME TO tasks`,
   `CREATE INDEX IF NOT EXISTS tasks_queue ON tasks(recipient, status, created_at)`,
 ];
 let schemaReady = false; // once per isolate; CREATE ... IF NOT EXISTS is idempotent anyway
@@ -69,17 +80,17 @@ const TOOLS = {
     if (!agents.has(to)) throw new ToolError(`unknown recipient '${to}'; known: ${[...agents].sort().join(", ")}`);
     const nb = not_before == null ? null : parseNotBefore(not_before);
     if (key) {
-      const old = await db.prepare("SELECT * FROM tasks WHERE key=?").bind(key).first();
+      const old = await db.prepare("SELECT * FROM tasks WHERE sender=? AND key=?").bind(me, key).first();
       if (old) return { duplicate: true, task: row(old) };
     }
     const id = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
     const t = now();
     const r = await db
       .prepare(`INSERT INTO tasks(id,key,sender,recipient,kind,payload,not_before,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING RETURNING *`)
+                VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(sender, key) DO NOTHING RETURNING *`)
       .bind(id, key, me, to, kind, JSON.stringify(payload ?? {}), nb, t, t)
       .first();
-    if (!r) return { duplicate: true, task: row(await db.prepare("SELECT * FROM tasks WHERE key=?").bind(key).first()) };
+    if (!r) return { duplicate: true, task: row(await db.prepare("SELECT * FROM tasks WHERE sender=? AND key=?").bind(me, key).first()) };
     return { duplicate: false, task: row(r) };
   },
 
@@ -199,7 +210,9 @@ export default {
     }
 
     if (!schemaReady) {
-      await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
+      const t = await env.DB.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'").first();
+      const stmts = t && t.sql.includes("key TEXT UNIQUE") ? MIGRATE : SCHEMA;
+      await env.DB.batch(stmts.map((s) => env.DB.prepare(s)));
       schemaReady = true;
     }
     const ctx = { db: env.DB, me, agents: new Set(tokens.values()), lease: parseInt(env.LEASE_SECONDS || "600", 10) };
