@@ -7,7 +7,9 @@ Identity comes from the bearer token, never from tool arguments:
 
 Delivery is at-least-once (Muse retries dropped calls), so:
   - post_task takes an optional `key`; reposting the same key returns the existing task.
-  - claim_task leases a task for LEASE_SECONDS; an unfinished lease is handed out again.
+  - claim_task leases a task for LEASE_SECONDS; an unfinished lease is handed out again,
+    at most MAX_ATTEMPTS (default 3) times. Kinds in AT_MOST_ONCE_KINDS are never
+    redelivered: an expired lease fails them instead.
   - complete_task on an already finished task is a no-op.
 """
 import json, os, sqlite3, sys, threading, time, uuid
@@ -19,6 +21,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("PORT", 8787))
 DB_PATH = os.environ.get("DB", os.path.join(HERE, "inbox.db"))
 LEASE_SECONDS = int(os.environ.get("LEASE_SECONDS", 600))
+MAX_ATTEMPTS = int(os.environ.get("MAX_ATTEMPTS", 3))
+AT_MOST_ONCE_KINDS = {k.strip() for k in os.environ.get("AT_MOST_ONCE_KINDS", "").split(",") if k.strip()}
 MAX_BODY = 256 * 1024
 TOKENS = {}  # token -> agent name
 for pair in filter(None, os.environ.get("TOKENS", "").split(",")):
@@ -92,6 +96,18 @@ def post_task(me, to, kind, payload=None, key=None, not_before=None):
 def claim_task(me):
     now = time.time()
     with lock:
+        # Expire this agent's own leases before picking, in the same lock as the claim, so an
+        # at-most-once kind or a task past MAX_ATTEMPTS is failed instead of redelivered.
+        if AT_MOST_ONCE_KINDS:
+            ph = ",".join("?" * len(AT_MOST_ONCE_KINDS))
+            db.execute(f"""UPDATE tasks SET status='failed', lease_until=NULL, updated_at=?,
+                           result='{{"error":"lease expired; ' || kind || ' is at-most-once and was not redelivered. Check whether it ran before posting it again."}}'
+                           WHERE recipient=? AND status='claimed' AND lease_until<? AND kind IN ({ph})""",
+                       (now, me, now, *AT_MOST_ONCE_KINDS))
+        db.execute("""UPDATE tasks SET status='failed', lease_until=NULL, updated_at=?,
+                      result='{"error":"lease expired after ' || attempts || ' attempts"}'
+                      WHERE recipient=? AND status='claimed' AND lease_until<? AND attempts>=?""",
+                   (now, me, now, MAX_ATTEMPTS))
         r = db.execute("""SELECT * FROM tasks WHERE recipient=? AND
                           (not_before IS NULL OR not_before<=?) AND
                           (status='pending' OR (status='claimed' AND lease_until<?))

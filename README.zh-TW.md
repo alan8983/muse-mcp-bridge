@@ -21,11 +21,13 @@ Claude / Gemini ──post_task──▶  信箱（HTTPS 上的 MCP）  ◀─�
 | 工具 | 用途 |
 |---|---|
 | `post_task(to, kind, payload?, key?, not_before?)` | 派任務。同一個 `key` 再派一次，會拿回原本那個任務，不會多一個。`not_before`（帶時區的 ISO 時間）可以讓任務到那個時間之前都領不到 |
-| `claim_task()` | 領一個派給你、最早建立的任務。領走後鎖定 `LEASE_SECONDS` 秒（預設 600），時間內沒回報就會重新派出 |
+| `claim_task()` | 領一個派給你、最早建立的任務。領走後鎖定 `LEASE_SECONDS` 秒（預設 600），時間內沒回報就會重新派出，最多領 `MAX_ATTEMPTS` 次（預設 3） |
 | `complete_task(id, result?, status?)` | 回報結果（`done` 或 `failed`）。重複呼叫不會有任何改變 |
 | `get_task(id)` / `list_tasks(status?, limit?)` | 查你派出或收到的任務 |
 
 身分由 Bearer token 決定，不看參數：`TOKENS="claude:<token>,muse:<token>"`。每組 token 至少 16 個字元，可以用 `openssl rand -hex 24` 產生。
+
+重新派出不會無限次：任務被領超過 `MAX_ATTEMPTS` 次（預設 3，可用同名 var／環境變數調整）後鎖定又過期時，下一次 `claim_task` 會把它標成 `failed`，result 是 `{"error":"lease expired after N attempts"}`，不會再派出去。對有外部副作用的 kind（例如發文），請設定 `AT_MOST_ONCE_KINDS`（逗號清單；`wrangler.jsonc` 的 vars 寫 `"AT_MOST_ONCE_KINDS": "fb_post,threads_post"`，Python 版設同名環境變數）：這幾種 kind 的任務不會重新派出，鎖定一過期就標成 `failed`，result 會提醒你先確認任務是否已經執行過，再決定要不要重新派一次。
 
 ## 部署方式 A：Cloudflare Workers（不用伺服器）
 
